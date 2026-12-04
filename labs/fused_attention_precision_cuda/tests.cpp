@@ -136,14 +136,27 @@ static void uniform_large(const Kernels& f,Shape s,int number){
 int main(int argc,char** argv){try{
     if(argc!=2)return 2;
     Kernels f(argv[1]);cudaDeviceProp p{};check(cudaGetDeviceProperties(&p,0),"device");
-    int rt,driver,nvmajor,nvminor,shared;check(cudaRuntimeGetVersion(&rt),"runtime version");check(cudaDriverGetVersion(&driver),"driver version");check(nvrtcVersion(&nvmajor,&nvminor),"NVRTC version");check(cuFuncGetAttribute(&shared,CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES,f.half),"shared memory attribute");
-    std::cout<<"DEVICE "<<p.name<<" sm="<<p.major<<p.minor<<" SMs="<<p.multiProcessorCount<<" runtime="<<rt<<" driver="<<driver<<" NVRTC="<<nvmajor<<'.'<<nvminor<<" shared_bytes="<<shared<<'\n';
+    int rt,driver,nvmajor,nvminor;check(cudaRuntimeGetVersion(&rt),"runtime version");check(cudaDriverGetVersion(&driver),"driver version");check(nvrtcVersion(&nvmajor,&nvminor),"NVRTC version");
+    std::cout<<"DEVICE "<<p.name<<" sm="<<p.major<<p.minor<<" SMs="<<p.multiProcessorCount<<" runtime="<<rt<<" driver="<<driver<<" NVRTC="<<nvmajor<<'.'<<nvminor<<'\n';
+    for (bool fp8 : {false, true}) {
+        const auto& kernels = fp8 ? f.e5 : f.half;
+        int previous = 0;
+        for (int width : {64, 128, 256}) {
+            int bytes = 0;
+            check(cuFuncGetAttribute(&bytes, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES,
+                                     kernels.for_head_dimension(width)), "shared memory attribute");
+            if (bytes <= previous) throw std::runtime_error("expected increasing shared memory by tile width");
+            previous = bytes;
+            std::cout << "FORWARD_TILE format=" << (fp8 ? "E5M2" : "FP16")
+                      << " width=" << width << " shared_bytes=" << bytes << '\n';
+        }
+    }
     int number=0;
     codec_known_bits(f);
     for(int d:{16,32,64,128,256})for(int n:{1,17,33,128})for(int causal:{0,1})exercise(f,{{1+(d==64),1+(n==33),n,d,causal,.5f},0,false},++number);
     for(float scale:{0.0f,-.5f,1.0f})for(int causal:{0,1})exercise(f,{{2,3,65,64,causal,scale},0,false},++number);
     for(int pattern:{1,2})for(int causal:{0,1})exercise(f,{{1,2,33,32,causal,1.0f},pattern,false},++number);
-    for(int d:{16,64,256})for(int causal:{0,1})exercise(f,{{2,2,33,d,causal,.5f},0,true},++number);
+    for(int d:{16,64,128,256})for(int causal:{0,1})exercise(f,{{2,2,33,d,causal,.5f},0,true},++number);
     for(int causal:{0,1}){uniform_large(f,{1,2,1024,64,causal,.5f},++number);uniform_large(f,{1,1,4096,16,causal,.5f},++number);uniform_large(f,{4,48,128,64,causal,.5f},++number);}
     finite_difference();
     std::cout<<std::setprecision(10)<<"SUMMARY cases="<<number<<" launches="<<launches<<" values="<<values<<" guards="<<guards<<" readonly_bytes="<<readonly_bytes<<" predicates="<<predicates<<" worst_half="<<worst_o<<" worst_grad="<<worst_grad<<" worst_lse="<<worst_lse<<" worst_e5="<<worst_e5<<" PASS\n";

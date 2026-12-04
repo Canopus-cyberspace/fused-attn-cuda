@@ -30,10 +30,10 @@ __device__ void mma(float (&c)[4],unsigned a0,unsigned a1,unsigned a2,unsigned a
 
 // One CTA owns 16 query rows. Two warps compute the two 8-column QK tiles.
 // These are real shared arrays and actual warp MMA, not a host tensor model.
-template<bool FP8> __device__ void fused(const void* q,const void* k,const void* v,
+template<bool FP8, int TileWidth> __device__ void fused(const void* q,const void* k,const void* v,
         void* out,float* raw,float* lse,Shape s){
-    __shared__ Half qs[16][256],ks[16][256],vs[16][256],ps[16][16];
-    __shared__ float os[16][256],score[16][16],m[16],den[16],alpha[16];
+    __shared__ Half qs[16][TileWidth],ks[16][TileWidth],vs[16][TileWidth],ps[16][16];
+    __shared__ float os[16][TileWidth],score[16][16],m[16],den[16],alpha[16];
     int t=threadIdx.x,lane=t%32,warp=t/32,g=lane/4,p=(lane%4)*2;
     int bh=blockIdx.y,first=blockIdx.x*16,offset=bh*s.n*s.d;
     for(int x=t;x<16*s.d;x+=64){int r=x/s.d,d=x%s.d;
@@ -94,8 +94,20 @@ template<bool FP8> __device__ void fused(const void* q,const void* k,const void*
     }
     if(t<16&&first+t<s.n)lse[bh*s.n+first+t]=m[t]+log2f(den[t]);
 }
-extern "C" __global__ void fused_half(const void* q,const void* k,const void* v,void* o,float* raw,float* lse,Shape s){fused<false>(q,k,v,o,raw,lse,s);}
-extern "C" __global__ void fused_e5(const void* q,const void* k,const void* v,void* o,float* raw,float* lse,Shape s){fused<true>(q,k,v,o,raw,lse,s);}
+#define DEFINE_FUSED_FORWARD(name, encoded, width) \
+    extern "C" __global__ void name(const void* q, const void* k, const void* v, \
+                                   void* o, float* raw, float* lse, Shape s) { \
+        fused<encoded, width>(q, k, v, o, raw, lse, s); \
+    }
+
+DEFINE_FUSED_FORWARD(fused_half_64, false, 64)
+DEFINE_FUSED_FORWARD(fused_half_128, false, 128)
+DEFINE_FUSED_FORWARD(fused_half, false, 256)
+DEFINE_FUSED_FORWARD(fused_e5_64, true, 64)
+DEFINE_FUSED_FORWARD(fused_e5_128, true, 128)
+DEFINE_FUSED_FORWARD(fused_e5, true, 256)
+
+#undef DEFINE_FUSED_FORWARD
 
 // Deliberately materializes N*N double scores/probabilities on the GPU. A slow,
 // independently structured reference; it is not the fused implementation.
